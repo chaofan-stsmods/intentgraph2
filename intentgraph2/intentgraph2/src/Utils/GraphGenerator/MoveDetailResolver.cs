@@ -16,6 +16,7 @@ internal static class MoveDetailResolver
 {
     private const string PowerCmdTypeName = "MegaCrit.Sts2.Core.Commands.PowerCmd";
     private const string CardPileCmdTypeName = "MegaCrit.Sts2.Core.Commands.CardPileCmd";
+    private const string CreatureCmdTypeName = "MegaCrit.Sts2.Core.Commands.CreatureCmd";
     private const string ModelDbTypeName = "MegaCrit.Sts2.Core.Models.ModelDb";
 
     private static readonly FieldInfo? OnPerformField = typeof(MoveState).GetField("_onPerform", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -76,15 +77,25 @@ internal static class MoveDetailResolver
                 .ToList();
 
             AssignPowers(
-                rawContents.Where(content => content.Type == MoveDetailIconType.Power).ToList(),
+                rawContents.Where(content => content.Type == RawMoveDetailType.Power).ToList(),
                 powerIntentIndices,
                 intents,
                 contentByIntent);
 
             AssignByPosition(
-                rawContents.Where(content => content.Type == MoveDetailIconType.Card).ToList(),
+                rawContents.Where(content => content.Type == RawMoveDetailType.Card).ToList(),
                 Enumerable.Range(0, intents.Count).Where(i => intents[i].IntentType == IntentType.StatusCard).ToList(),
                 contentByIntent);
+
+            var blocks = rawContents.Where(content => content.Type == RawMoveDetailType.Block).ToList();
+            var defendIntentIndices = Enumerable.Range(0, intents.Count)
+                .Where(i => intents[i].IntentType == IntentType.Defend)
+                .ToList();
+            // Extra calls can represent different targets or branches of the same move.
+            if (blocks.Count == defendIntentIndices.Count)
+            {
+                AssignByPosition(blocks, defendIntentIndices, contentByIntent);
+            }
 
             return GenerateResolvedIntents(intents, originalIcons, intentOverrides, contentByIntent);
         }
@@ -148,7 +159,7 @@ internal static class MoveDetailResolver
 
     private static bool IsReplaceableIntent(IntentType intentType)
     {
-        return IsPowerIntent(intentType) || intentType == IntentType.StatusCard;
+        return IsPowerIntent(intentType) || intentType is IntentType.StatusCard or IntentType.Defend;
     }
 
     private static bool IsPowerIntent(IntentType intentType)
@@ -214,7 +225,7 @@ internal static class MoveDetailResolver
 
     private static HashSet<IntentType> GetCompatibleIntentTypes(RawMoveDetail power)
     {
-        var powerModel = GetPowerModel(power.ModelType);
+        var powerModel = power.ModelType != null ? GetPowerModel(power.ModelType) : null;
         var powerType = powerModel?.Type ?? PowerType.None;
         if (power.Amount < 0)
         {
@@ -285,7 +296,8 @@ internal static class MoveDetailResolver
 
     private static ResolvedIntent CreateResolvedIcon(AbstractIntent intent, int intentIndex, RawMoveDetail content)
     {
-        return new ResolvedIntent(intent, intentIndex, ModelDb.GetId(content.ModelType), content.Amount);
+        var modelId = content.ModelType != null ? ModelDb.GetId(content.ModelType) : null;
+        return new ResolvedIntent(intent, intentIndex, modelId, content.Amount);
     }
 
     private static PowerModel? GetPowerModel(Type powerType)
@@ -366,7 +378,7 @@ internal static class MoveDetailResolver
                     {
                         var powerModel = GetPowerModel(genericArguments[0]);
                         destination.Add(new RawMoveDetail(
-                            MoveDetailIconType.Power,
+                            RawMoveDetailType.Power,
                             genericArguments[0],
                             powerModel?.StackType == PowerStackType.Counter ? ScanDecimalAmountBefore(instructions, i, evaluationTarget) : null));
                     }
@@ -384,7 +396,7 @@ internal static class MoveDetailResolver
 
                         var powerModel = GetPowerModel(candidate.type);
                         destination.Add(new RawMoveDetail(
-                            MoveDetailIconType.Power,
+                            RawMoveDetailType.Power,
                             candidate.type,
                             powerModel?.StackType == PowerStackType.Counter ? ScanDecimalAmountBefore(instructions, i, evaluationTarget) : null));
                         powerCandidates[candidateIndex] = (candidate.type, true);
@@ -402,11 +414,17 @@ internal static class MoveDetailResolver
                 if (genericArguments.Length > 0)
                 {
                     destination.Add(new RawMoveDetail(
-                        MoveDetailIconType.Card,
+                        RawMoveDetailType.Card,
                         genericArguments[0],
                         null)); // no need to scan for amount, as the intent meta has amount
                 }
                 continue;
+            }
+
+            if (declaringTypeName == CreatureCmdTypeName && calledMethod.Name == "GainBlock")
+            {
+                var amount = ReadBlockAmount(instructions, i, calledMethod, evaluationTarget);
+                destination.Add(new RawMoveDetail(RawMoveDetailType.Block, null, amount));
             }
         }
 
@@ -417,8 +435,78 @@ internal static class MoveDetailResolver
 
         foreach (var candidate in powerCandidates.Where(candidate => !candidate.used))
         {
-            destination.Add(new RawMoveDetail(MoveDetailIconType.Power, candidate.type, null));
+            destination.Add(new RawMoveDetail(RawMoveDetailType.Power, candidate.type, null));
         }
+    }
+
+    private static int? ReadBlockAmount(
+        IReadOnlyList<IlInstruction> instructions,
+        int callIndex,
+        MethodInfo calledMethod,
+        object? evaluationTarget)
+    {
+        var parameters = calledMethod.GetParameters();
+        if (parameters.Length < 2 || parameters[1].ParameterType != typeof(decimal))
+        {
+            return null;
+        }
+
+        var amountIndex = callIndex - 1;
+        if (!TrySkipStackValues(instructions, ref amountIndex, parameters.Length - 2))
+        {
+            return null;
+        }
+
+        while (amountIndex >= 0 && instructions[amountIndex].OpCode == OpCodes.Nop)
+        {
+            amountIndex--;
+        }
+
+        if (amountIndex >= 0 && IsIntToDecimal(instructions[amountIndex]))
+        {
+            amountIndex--;
+        }
+
+        return TryEvaluateIntExpression(instructions, ref amountIndex, evaluationTarget, out var amount) ? amount : null;
+    }
+
+    // Walk backward from the call to skip the arguments pushed after the block amount.
+    private static bool TrySkipStackValues(IReadOnlyList<IlInstruction> instructions, ref int index, int count)
+    {
+        while (count > 0 && index >= 0)
+        {
+            var instruction = instructions[index--];
+            var opCode = instruction.OpCode;
+            if (opCode.FlowControl == FlowControl.Call && instruction.Operand is MethodBase method)
+            {
+                var isConstructor = opCode == OpCodes.Newobj;
+                var pushesValue = isConstructor || (method is MethodInfo info && info.ReturnType != typeof(void));
+                count += method.GetParameters().Length + (method.IsStatic || isConstructor ? 0 : 1) - (pushesValue ? 1 : 0);
+                continue;
+            }
+
+            var pushes = opCode.StackBehaviourPush;
+            var pops = opCode.StackBehaviourPop;
+            if (opCode.FlowControl != FlowControl.Next ||
+                pushes is StackBehaviour.Varpush or StackBehaviour.Push1_push1 ||
+                pops == StackBehaviour.Varpop)
+            {
+                return false;
+            }
+
+            count += pops switch
+            {
+                StackBehaviour.Pop0 => 0,
+                StackBehaviour.Pop1 or StackBehaviour.Popi or StackBehaviour.Popref => 1,
+                StackBehaviour.Pop1_pop1 or StackBehaviour.Popi_pop1 or StackBehaviour.Popi_popi or
+                StackBehaviour.Popi_popi8 or StackBehaviour.Popi_popr4 or StackBehaviour.Popi_popr8 or
+                StackBehaviour.Popref_pop1 or StackBehaviour.Popref_popi => 2,
+                _ => 3,
+            };
+            count -= pushes == StackBehaviour.Push0 ? 0 : 1;
+        }
+
+        return count == 0;
     }
 
     private static int? ScanDecimalAmountBefore(
@@ -446,11 +534,7 @@ internal static class MoveDetailResolver
                 }
             }
 
-            if (instructions[i].Operand is not MethodBase method
-                || method.DeclaringType != typeof(decimal)
-                || method.GetParameters().Length != 1
-                || method.GetParameters()[0].ParameterType != typeof(int)
-                || (instructions[i].OpCode != OpCodes.Newobj && method.Name != "op_Implicit"))
+            if (!IsIntToDecimal(instructions[i]))
             {
                 continue;
             }
@@ -462,6 +546,15 @@ internal static class MoveDetailResolver
             }
         }
         return null;
+    }
+
+    private static bool IsIntToDecimal(IlInstruction instruction)
+    {
+        return instruction.Operand is MethodBase method
+            && method.DeclaringType == typeof(decimal)
+            && (instruction.OpCode == OpCodes.Newobj || method.Name == "op_Implicit")
+            && method.GetParameters() is [{ ParameterType: var parameterType }]
+            && parameterType == typeof(int);
     }
 
     private static bool TryEvaluateIntExpression(
@@ -837,6 +930,13 @@ internal static class MoveDetailResolver
         }
     }
 
-    private sealed record RawMoveDetail(MoveDetailIconType Type, Type ModelType, int? Amount);
+    private enum RawMoveDetailType
+    {
+        Power,
+        Card,
+        Block,
+    }
+
+    private sealed record RawMoveDetail(RawMoveDetailType Type, Type? ModelType, int? Amount);
     private sealed record IlInstruction(int Offset, OpCode OpCode, object? Operand);
 }

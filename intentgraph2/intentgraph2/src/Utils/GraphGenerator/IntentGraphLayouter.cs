@@ -329,6 +329,12 @@ internal class IntentGraphLayouter
                     ImageResourcePath: imageResourcePath,
                     MoveDetailType: Enum.TryParse<MoveDetailIconType>(resolvedIntent.ModelId.Category, true, out var type) ? type : MoveDetailIconType.None);
             }
+            else if (intent.IntentType == IntentType.Defend && IntentGraphMod.Config.ShowMoveDetail)
+            {
+                var blockAmount = resolvedIntent.Value;
+                icons[i] = new Icon(iconX, y, intent.IntentType, blockAmount,
+                    ValueText: GetLocalizedValueText(intentOverride?.ValueText, blockAmount));
+            }
             else if (intent is AttackIntent attackIntent)
             {
                 var value = (int?)attackIntent.DamageCalc?.Invoke();
@@ -368,7 +374,7 @@ internal class IntentGraphLayouter
         return move;
     }
 
-    private string GetLocalizedValueText(string? text, int originalValue)
+    private string GetLocalizedValueText(string? text, int? originalValue)
     {
         if (text == null)
         {
@@ -376,7 +382,8 @@ internal class IntentGraphLayouter
         }
 
         text = localizer.GetOrElse(text, text);
-        text = localizer.FormatWithVariables(text, (v, t) => v == "originalValue" ? originalValue.ToString() : null);
+        text = localizer.FormatWithVariables(text,
+            (v, t) => v == "originalValue" ? originalValue?.ToString() ?? string.Empty : null);
         return text;
     }
 

@@ -798,7 +798,14 @@
           ],
           "followUpState": "cond"
         }
-      ]
+      ],
+      "moveReplacements": {
+        "BUFF": [
+          {
+            "valueText": "{m.BlockAmount}"
+          }
+        ]
+      }
     },
     {
       "condition": "isDread",
@@ -868,7 +875,14 @@
           ],
           "followUpState": "cond"
         }
-      ]
+      ],
+      "moveReplacements": {
+        "BUFF": [
+          {
+            "valueText": "{m.BlockAmount}"
+          }
+        ]
+      }
     }
   ],
   "ActsFromThePast.Acts.TheBeyond.Enemies.Darkling": [
