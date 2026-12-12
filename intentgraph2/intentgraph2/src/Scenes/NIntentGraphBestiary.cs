@@ -181,7 +181,15 @@ public partial class NIntentGraphBestiary : Control
         {
             intentGraph.Visible = tickbox.IsTicked;
             ascension9Check.Visible = tickbox.IsTicked;
-            dreadCheck.Visible = tickbox.IsTicked;
+
+#if !LESS_THAN_0_113_0
+            dreadCheck.Visible = encounterType == RoomType.Boss;
+            if (!dreadCheck.Visible)
+            {
+                dreadCheck.IsTicked = false;
+            }
+#endif
+
             previousGraph.Visible = tickbox.IsTicked && graphs.Count > 1;
             nextGraph.Visible = tickbox.IsTicked && graphs.Count > 1;
             if (description != null)

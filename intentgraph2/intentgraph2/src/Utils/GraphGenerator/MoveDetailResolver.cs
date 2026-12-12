@@ -151,7 +151,17 @@ internal static class MoveDetailResolver
                 continue;
             }
 
-            result.AddRange(contents.Select(content => CreateResolvedIcon(intents[i], i, content)));
+            var toBeAdded = contents
+                .Where(content => content.Type != RawMoveDetailType.Power || content.Amount != 0)
+                .Select(content => CreateResolvedIcon(intents[i], i, content));
+            if (toBeAdded.Any())
+            {
+                result.AddRange(toBeAdded);
+            }
+            else
+            {
+                result.Add(originalIcons[i]);
+            }
         }
 
         return result;
